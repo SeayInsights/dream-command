@@ -3,7 +3,7 @@
 //!
 //! `protocol` sorts what the server prints, builds what this host writes, translates `ToolAccess` into ACP `mcpServers`,
 //! and maps Antigravity tool names into the approval gate's vocabulary; `launch` is what a start is made of (the program,
-//! the arguments, the environment allow-list, the session record); and `backend` is the process and its threads.
+//! the arguments, the environment allow-list, the session record); and `backend` joins them to `acp_backend`.
 
 pub mod backend;
 pub mod launch;

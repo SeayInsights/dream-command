@@ -1,7 +1,6 @@
-//! JSON-RPC framing for the Grok ACP backend.
+//! The ACP JSON-RPC 2.0 messages that are the same for every provider `acp_backend` runs (ADR 0009).
 //!
-//! The process the backend runs is its own: the handshake, the tool names, and the MCP shape stay in that backend.
-//! Classifying a line and writing a permission answer do not, so a protocol fix for those lands once.
+//! What differs (the session and model calls, the MCP shape, the tool names) stays in each provider's `protocol`.
 
 use serde_json::{json, Value};
 
@@ -82,4 +81,60 @@ pub fn permission_cancelled(rpc_id: &Value) -> String {
         "result": {"outcome": {"outcome": "cancelled"}},
     })
     .to_string()
+}
+
+pub fn initialize(id: u64) -> String {
+    request(
+        id,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": {"name": "dream-command", "version": env!("CARGO_PKG_VERSION")},
+        }),
+    )
+}
+
+pub fn session_prompt(id: u64, session_id: &str, text: &str) -> String {
+    request(id, "session/prompt", json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}))
+}
+
+pub fn session_cancel(session_id: &str) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}).to_string()
+}
+
+/// Extracts streamed text from `session/update` notifications carrying `agent_message_chunk`.
+pub fn text_of_update(params: &Value) -> Option<&str> {
+    let update = params.get("update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str)? != "agent_message_chunk" {
+        return None;
+    }
+    let content = update.get("content")?;
+    if content.get("type").and_then(Value::as_str)? != "text" {
+        return None;
+    }
+    content.get("text").and_then(Value::as_str)
+}
+
+/// Maps a `session/prompt` result into `(ok, reason)`.
+pub fn turn_end(result: &Value) -> (bool, Option<String>) {
+    match result.get("stopReason").and_then(Value::as_str) {
+        Some("end_turn") => (true, None),
+        Some("cancelled") => (false, Some("the turn was interrupted".to_string())),
+        Some(other) => (false, Some(format!("the turn ended with stop reason: {other}"))),
+        None => (false, Some("the turn ended without a stop reason".to_string())),
+    }
+}
+
+/// Parsed fields from an incoming `session/request_permission` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionInfo {
+    /// Tool name normalized into Dream Command's approval-gate vocabulary (`gate::policy`).
+    pub tool: String,
+    /// Concise preview of the tool arguments (sanitized and redacted).
+    pub detail: Option<String>,
+    /// Option id for `allow_once` (never `allow_always`).
+    pub allow_option: String,
+    /// Option id for `reject_once`.
+    pub deny_option: String,
 }

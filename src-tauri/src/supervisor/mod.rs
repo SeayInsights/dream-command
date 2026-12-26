@@ -5,6 +5,7 @@
 //! `engine` is the supervisor, and `loopback` is the transport that reaches it with nothing but JSON text.
 
 pub mod acp;
+pub mod acp_backend;
 pub mod antigravity;
 pub mod approval;
 pub mod backend;
