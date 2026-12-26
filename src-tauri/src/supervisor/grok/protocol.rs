@@ -7,19 +7,9 @@ use serde_json::{json, Value};
 
 use crate::supervisor::backend::ToolAccess;
 
-pub use crate::supervisor::acp::{classify, error, id_key, permission_answer, permission_cancelled, request, Message, METHOD_NOT_FOUND};
-
-pub fn initialize(id: u64) -> String {
-    request(
-        id,
-        "initialize",
-        json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": {"name": "dream-command", "version": env!("CARGO_PKG_VERSION")},
-        }),
-    )
-}
+pub use crate::supervisor::acp::{
+    classify, error, id_key, initialize, permission_answer, permission_cancelled, request, session_cancel, session_prompt, text_of_update, turn_end, Message, PermissionInfo, METHOD_NOT_FOUND,
+};
 
 pub fn session_new(id: u64, cwd: &str, mcp_servers: &[Value], instructions: Option<&str>) -> String {
     let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
@@ -45,14 +35,6 @@ fn attach_instructions(params: &mut Value, instructions: Option<&str>) {
 /// and a string value. `session/set_model` is not what that build answered.
 pub fn session_set_model(id: u64, session_id: &str, model: &str) -> String {
     request(id, "session/set_config_option", json!({"sessionId": session_id, "configId": "model", "value": model}))
-}
-
-pub fn session_prompt(id: u64, session_id: &str, text: &str) -> String {
-    request(id, "session/prompt", json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}))
-}
-
-pub fn session_cancel(session_id: &str) -> String {
-    json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}).to_string()
 }
 
 /// Converts Dream Command's `ToolAccess` into ACP's `mcpServers` array. Only `access.env` expands `${VAR}`.
@@ -95,39 +77,6 @@ fn expand_vars(input: &str, env: &HashMap<&str, &str>) -> Result<String, String>
     }
     out.push_str(rest);
     Ok(out)
-}
-
-/// Text from a `session/update` whose `sessionUpdate` is `agent_message_chunk`.
-pub fn text_of_update(params: &Value) -> Option<&str> {
-    let update = params.get("update")?;
-    if update.get("sessionUpdate").and_then(Value::as_str)? != "agent_message_chunk" {
-        return None;
-    }
-    let content = update.get("content")?;
-    if content.get("type").and_then(Value::as_str)? != "text" {
-        return None;
-    }
-    content.get("text").and_then(Value::as_str)
-}
-
-/// Maps a `session/prompt` result into `(ok, reason)`.
-pub fn turn_end(result: &Value) -> (bool, Option<String>) {
-    match result.get("stopReason").and_then(Value::as_str) {
-        Some("end_turn") => (true, None),
-        Some("cancelled") => (false, Some("the turn was interrupted".to_string())),
-        Some(other) => (false, Some(format!("the turn ended with stop reason: {other}"))),
-        None => (false, Some("the turn ended without a stop reason".to_string())),
-    }
-}
-
-/// Fields of one `session/request_permission`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PermissionInfo {
-    pub tool: String,
-    pub detail: Option<String>,
-    /// `allow_once` only. Never `allow_always`.
-    pub allow_option: String,
-    pub deny_option: String,
 }
 
 pub fn parse_permission(params: &Value) -> PermissionInfo {
