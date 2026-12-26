@@ -90,8 +90,8 @@ impl App {
         words(&self.app.replay(session, 0).unwrap())
     }
 
-    /// Sends a message and waits for the session to be idle again. Delivery may be telling the session of a hand-off (the
-    /// probe `token` causes, or a failure notice), and a session refuses a message while it runs, so this waits for it to be free.
+    /// Sends a message and waits for the session to be idle again. Delivery may be telling the session of a hand-off or a
+    /// failure notice, and a session refuses a message while it runs, so this waits for it to be free.
     fn turn(&self, session: &str, text: &str) -> String {
         let started = std::time::Instant::now();
         let before = loop {
@@ -144,13 +144,8 @@ impl App {
         (v["result"]["isError"].as_bool().unwrap(), v["result"]["content"][0]["text"].as_str().unwrap().to_string())
     }
 
-    /// The hand-offs of the folder, without the one `token` causes: it reads a token by sending `envraw` to the orchestrator,
-    /// and a message to an orchestrator is handed down to each agent that answers to it (ADR 0021), so that probe is a
-    /// hand-off too. These tests are about the hand-offs the sessions make with `send_task`.
     fn handoffs(&self) -> Vec<Handoff> {
-        let mut all = self.app.handoffs(&self.folder()).unwrap();
-        all.retain(|h| !h.task.starts_with("envraw "));
-        all
+        self.app.handoffs(&self.folder()).unwrap()
     }
 
     fn wait_status(&self, id: &str, want: Status) -> Handoff {
@@ -165,6 +160,16 @@ impl App {
     fn session_of(&self, agent: &Agent) -> Option<String> {
         self.app.list().unwrap().into_iter().find(|s| s.agent_id.as_deref() == Some(agent.id.as_str())).map(|s| s.session_id)
     }
+}
+
+#[test]
+fn an_owner_message_to_an_orchestrator_is_not_handed_to_its_agents() {
+    let a = app();
+    let boss = a.start(&a.boss);
+    a.turn(&boss, "write the introduction");
+    // delivery is synchronous with the send, so nothing is pending that a wait would reveal
+    assert!(a.app.handoffs(&a.folder()).unwrap().is_empty(), "the owner's message became a hand-off");
+    assert!(a.session_of(&a.writer).is_none(), "the owner's message started the agent's session");
 }
 
 #[test]
@@ -211,7 +216,6 @@ fn a_task_reaches_an_agent_that_has_no_session_as_a_fixed_sentence_and_what_come
     // the writer had no session: one is started, as the writer, and told that a hand-off waits
     wait_until("the writer to have a session", LIMIT, || a.session_of(&a.writer).is_some());
     let writer = a.session_of(&a.writer).unwrap();
-    // (by this hand-off's id: the probe `token` caused is told in the same session, with the same words)
     wait_until("the writer to be told", LIMIT, || a.log(&writer).contains(&h.id));
     let told = a.log(&writer);
     assert!(told.contains(&h.id) && told.contains("read_handoff") && told.contains("\"boss\""), "{told}");
@@ -243,12 +247,7 @@ fn an_answer_given_by_the_agent_reaches_the_sender_as_a_sentence_and_the_agent_i
     let a = app();
     let boss = a.start(&a.boss);
     let boss_token = a.token(&boss);
-    // the probe `token` caused is handed to the writer, and delivery starts the writer's session to tell it: that is the
-    // writer's session, and the test waits for its turn to end rather than start a second one that delivery could pick
-    wait_until("the writer to be told of the probe", LIMIT, || {
-        a.session_of(&a.writer).is_some_and(|s| a.log(&s).contains("waiting for you") && a.app.list().unwrap().iter().any(|i| i.session_id == s && i.state == dream_command_lib::supervisor::protocol::SessionState::Idle))
-    });
-    let writer = a.session_of(&a.writer).unwrap();
+    let writer = a.start(&a.writer);
     let writer_token = a.token(&writer);
     // the writer is mid-turn when the task arrives
     a.app.send(&writer, "hang").unwrap();
@@ -269,7 +268,6 @@ fn an_answer_given_by_the_agent_reaches_the_sender_as_a_sentence_and_the_agent_i
     // the writer's turn ends; it is not told about a task it has answered
     a.app.interrupt(&writer).unwrap();
     std::thread::sleep(Duration::from_millis(800));
-    // (the writer was told of the probe `token` caused, so the check is for this hand-off's id, not for the sentence)
     assert!(!a.log(&writer).contains(&id), "{}", a.log(&writer));
 }
 
@@ -364,8 +362,7 @@ fn the_read_commands_do_the_work_with_what_the_window_sends() {
     assert!(!is_error);
     let state = dream_command_lib::commands::sessions::SessionsState::new();
     state.install(Ok(a.app.clone()));
-    let mut listed = tauri::async_runtime::block_on(list_in(&state, a.folder())).unwrap();
-    listed.retain(|h| !h.task.starts_with("envraw ")); // the probe `token` causes, as in `App::handoffs`
+    let listed = tauri::async_runtime::block_on(list_in(&state, a.folder())).unwrap();
     assert_eq!(listed.len(), 1);
     let read = tauri::async_runtime::block_on(read_in(&state, listed[0].id.clone())).unwrap();
     assert_eq!((read.task.as_str(), read.sender_id.as_str()), ("write the parser", a.boss.id.as_str()));

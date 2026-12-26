@@ -751,9 +751,7 @@ impl AppSupervisor {
     }
 
     pub fn send(&self, session_id: &str, text: &str) -> Result<Vec<Event>, SessionError> {
-        let events = self.events(Command::SendMessage { session_id: session_id.to_string(), from: OWNER.to_string(), text: text.to_string() })?;
-        self.hand_owner_task(session_id, text);
-        Ok(events)
+        self.events(Command::SendMessage { session_id: session_id.to_string(), from: OWNER.to_string(), text: text.to_string() })
     }
 
     pub fn interrupt(&self, session_id: &str) -> Result<Vec<Event>, SessionError> {
@@ -832,25 +830,6 @@ impl AppSupervisor {
         self.supervisor.shutdown();
         if let Ok(h) = &self.handoffs {
             h.server.lock().unwrap_or_else(|e| e.into_inner()).stop();
-        }
-    }
-
-    /// Hands the owner's text to each agent that answers to this session's agent. One level, not a swarm.
-    fn hand_owner_task(&self, session_id: &str, text: &str) {
-        let Some(agent_id) = self.agent_of(session_id) else { return };
-        let Ok(Some(sender)) = self.with_agents(|store| store.get(&agent_id)) else { return };
-        let Ok(agents) = self.with_agents(|store| store.list(&sender.project)) else { return };
-        let Ok(handoffs) = &self.handoffs else { return };
-        let task = clip_task(text);
-        for target in agents.into_iter().filter(|agent| agent.orchestrator_id.as_deref() == Some(sender.id.as_str())) {
-            let sent = {
-                let mut store = handoffs.store.lock().unwrap_or_else(|e| e.into_inner());
-                store.send(&sender, &target, &task)
-            };
-            match sent {
-                Ok(handoff) => handoffs.delivery.handoff_sent(&handoff),
-                Err(error) => log::warn!("the orchestrator did not hand work to {}: {error}", target.name),
-            }
         }
     }
 
@@ -952,17 +931,6 @@ impl Drop for Forwarder {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-fn clip_task(text: &str) -> String {
-    if text.len() <= crate::handoffs::MAX_TASK {
-        return text.to_string();
-    }
-    let mut end = crate::handoffs::MAX_TASK;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
 }
 
 fn finish_dispatch(started: StartedSession, backend: String, agent_id: Option<String>, sent: Result<Vec<Event>, SessionError>) -> Result<DispatchedCommand, SessionError> {
