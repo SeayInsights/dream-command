@@ -18,7 +18,7 @@ The code has moved since that record. This record says what moved, and records t
 
 - The router registers Claude. Codex (ADR 0020) is registered when that CLI is signed in. An agent whose backend is not registered is still refused with the backends that can be started.
 - `agents.db` is layout 3. A file at layout 1 with this application's id (`0x44434147`) gains a `profile` column and keeps its rows. Layout 3 adds `skills` and `skill_equipment` for skills imported into a project and which agent each is equipped on. A file at layout 1 or 2 gains those tables and keeps its rows. A layout newer than 3 is still refused and left byte for byte. The session log stays layout 1. The seven commands named in ADR 0021 still exist. Skill commands are `skill_list` and `skill_save`, not an eighth agent command. Tool allow-lists stay in `connections.db`.
-- The orchestrator now hands the owner's message to each agent that answers to it, and a different provider reviews an edit. Storing who an agent answers to is unchanged.
+- A different provider reviews an edit. (An owner's message to an orchestrator is not handed to its agents; the orchestrator delegates only with `send_task`, ADR 0021 and 0022.) Storing who an agent answers to is unchanged.
 
 ## Decision
 

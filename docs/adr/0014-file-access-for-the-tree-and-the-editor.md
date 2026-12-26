@@ -3,37 +3,41 @@
 Status: proposed (2026-10-29)
 
 ## Context
-The file tree and the editor (work order 5d98e365) need to list a folder, read a text file and save it. That is three more Tauri commands the webview calls: `fs_list`, `fs_read` and `fs_write`. Like the terminal's (ADR 0013), they are the app's own commands, so no capability file governs them (`permissions: []`), and a foreign origin is kept out by Tauri's default for non-local origins and the content-security policy.
+The file tree and the editor need to list a folder, read a text file and save it: `fs_list`, `fs_read` and `fs_write`. Like the terminal's commands (ADR 0013) they are the app's own, so no capability file governs them; Tauri's default for non-local origins and the content-security policy keep a foreign origin out.
 
-Through them a script running in the webview can read and overwrite any text file the user can, in any folder it names. A shell (ADR 0013) already gives it that and more, so these commands add no reach beyond the terminal. What they add is a second, narrower route to the same files, and a place where a careless editor could damage a file by accident, which is what most of the care below is for.
+Through them a script in the webview can read and overwrite any text file the user can. The terminal already allows that and more, so they add no reach. They add a second route to the same files, and a place where a careless editor could damage one by accident.
+
+Where: `src-tauri/src/commands/fs.rs`; `src/config.test.ts` holds the boundary to the source.
 
 ## Decision
-- **Accept it, under the same boundary as ADR 0013: the webview's own content.** The folder is a path the webview supplies, so it is a convenience that keeps a path relative and a mistake contained, not a sandbox. We do not present it as one. Nothing remote and no untrusted HTML may be rendered in the webview; file contents are shown in the editor as text, never as markup, and any later preview of a file (Markdown, images) must be sanitized first.
-- **A path stays inside the folder, checked twice.** `fs_list(root, dir, all)`, `fs_read(root, path)` and `fs_write(root, path, text, bom, expected_version)` take a path relative to `root`. It is refused if it has a NUL, is absolute, has a drive letter or a `..`, and (for `fs_read` and `fs_write`) if it is empty; `fs_list` takes an empty `dir` for the folder itself. On Windows also no `:` (an alternate data stream), no reserved device name (`NUL`, `CON`, `CLOCK$`, `COM` or `LPT` with any digit or superscript digit) and `\` counts as a separator. The path is then resolved on disk, links and junctions included, and refused if it ends up outside the folder. Anything that is not a regular file or a directory (a named pipe, a device, a socket) is refused before it is opened, because opening a pipe waits for a writer and would hold a worker thread for good; such an entry is listed as `other`. A file that is itself a link is listed as a link and cannot be saved over.
-- **Only text is read, exactly.** A file that is not valid UTF-8, or has a NUL byte, is refused rather than shown with its bytes changed, because saving would write the change back. A UTF-8 byte order mark is taken off and reported so a save can restore it, and the editor keeps a file's CRLF line endings and writes them back on every line. A file with mixed line endings is opened read-only. Files over 10 MiB are refused.
-- **A save cannot overwrite what it has not seen.** A file is read with a version (its size, its modified time and a hash of its bytes); a save must name it and is refused with a `conflict` error if the file is different on disk. The hash is what catches a program that rewrites a file with the same length and puts the old modified time back (`rsync -t`, `cp -p` and `touch -r` can), which the size and time alone cannot; a save reads the file again, twice, to check it (a file is at most 10 MiB). The editor then offers to reload from disk or to overwrite, and never overwrites unasked. A save writes a new file beside the old one (named `.dcmd-<time>-<n>.tmp`, independent of the file's own name, so a long name does not stop a save) and renames it over, so a failure leaves the old file whole and the temporary file is removed. It refuses a read-only file and a file that is gone, and does not create files.
-- **A listing is bounded and says what it left out.** One directory per call; `.git`, `node_modules` and `target` folders are left out unless asked for; at most 5000 entries are returned, with the total; a directory of more than 100,000 entries is cut and says so; a name that is not text is counted, not dropped silently.
-- **The editor holds one live editor.** Only the tab in front has an editor state; every other tab is its text and its cursor. This is the memory rule behind the editor choice (ADR 0003) and costs the undo history of a tab that is switched away from.
-- **Failures arrive with a kind.** The commands return `{kind, message}` so the webview matches on the kind (`conflict`, `pathRefused`, `notText`...) and not on the text.
-- **Keep `permissions: []`, add no plugin, and start no program.** `src/config.test.ts` also holds the boundary this ADR rests on to the real configuration and source (no remote-origin setting anywhere in the Tauri config or a capability, capabilities for the main window only, the window loading the app itself, scripts only from `'self'` in the shipped policy, and no markup or code sink such as `innerHTML` or `eval` in the app's source). It checks that `fs.rs` starts no program and reaches no database, the exact parameters of the three commands (nothing that could be a program or an environment), that the path checks and the save's replace-by-rename are present, and that the commands are registered and called by the frontend client.
+- **Accept it, under ADR 0013's boundary: the webview's own content.** The webview supplies the folder, so it contains mistakes and is not a sandbox, and we do not present it as one. Nothing remote and no untrusted HTML may be rendered; file contents are shown as text, and any later preview must be sanitized first.
+- **A path stays inside the folder, checked twice.** The text is checked first: no NUL, absolute path, drive letter or `..`, and on Windows no `:` or reserved device name. The path is then resolved on disk, links and junctions included, and refused if it ends up outside. Anything that is not a regular file or directory is refused before it is opened, because opening a pipe could hold a worker thread for good. A file that is a link cannot be saved over.
+- **Only text is read, exactly.** A file that is not valid UTF-8 or has a NUL byte is refused, because saving would write changed bytes back. A byte order mark and CRLF line endings are kept; mixed line endings open read-only. Files over 10 MiB are refused.
+- **A save cannot overwrite what it has not seen.** A save names the version it read (size, modified time and hash) and gets a `conflict` if the file on disk differs; the hash catches a rewrite that keeps the size and time. The editor then offers to reload or overwrite, and never overwrites unasked. A save writes a new file beside the old one and renames it over, so a failure leaves the old file whole. It refuses a read-only or missing file and does not create files.
+- **A listing is bounded and says what it left out.** One directory per call; `.git`, `node_modules` and `target` are left out unless asked for; at most 5,000 entries are returned, with the total. A directory of more than 100,000 entries is cut and says so, and names that are not text are counted.
+- **Only the tab in front has a live editor.** Other tabs keep their text and cursor. This is the memory rule behind ADR 0003 and costs the undo history of a tab switched away from.
+- **Failures arrive as `{kind, message}`,** so the webview matches on the kind and not the text.
+- **Keep `permissions: []`, add no plugin, and start no program.** The file commands reach no database either.
 
 ## Alternatives rejected
-- **A dialog plugin to choose a folder.** It would add a plugin and its permissions to the surface. The folder is a typed path until the app has a reason to take that cost.
-- **A root held in Rust and fixed when the user opens a folder.** The webview would be the one asking to open it, so it would protect nothing from a script in the webview.
-- **Streaming large files.** The editor holds a file's text in memory, so the limit is a memory limit. Large files are a later decision.
-- **Saving by writing in place.** A failure part-way would leave a damaged file. Rename-over costs the old file's hard links, alternate streams, owner and access list (its permissions are kept).
+- **A dialog plugin to choose a folder:** it adds a plugin and its permissions; a typed path is enough for now.
+- **A root held in Rust:** the webview would ask to open it, so it would protect nothing from a script there.
+- **Streaming large files:** the editor holds the text in memory; large files are a later decision.
+- **Saving in place:** a failure part-way would leave a damaged file. Rename-over costs the old file's hard links, alternate streams, owner and access list; its permissions are kept.
+
+## Known limits
+- The inside-the-folder check is made at one moment; a link swapped in after it is not caught.
+- A save checks the version again just before the rename, which narrows but does not close the gap in which another program's write can be lost.
+- Nothing watches the files: another program's change is found only when a save is refused.
+- On Windows a trailing dot or space, or another case, names the same file, so it can be open in two tabs; the second save is a conflict, not a lost write.
+- A crash during a save can leave a `.dcmd-*.tmp` file.
+- A hard link inside the folder to a file outside it can be read; a save replaces the link and leaves the outside file alone.
+- A tab stays marked unsaved after an undo back to the saved text.
+- A webview reload loses unsaved edits without a warning.
+- There is no way to create, rename or delete a file, or to choose a folder with a window.
+- A very large directory is read whole before it is cut, so it costs time and memory in proportion.
+
+Not exercised: macOS, a link swapped in during a call, a crash in the middle of a save, and any attack with injected script. The commands were run in the real Tauri window on Windows, and the Rust tests on Windows and Linux.
 
 ## Consequences
 The security of the file commands is the security of the webview, as for the terminal. Every feature that renders file content must be reviewed against ADR 0013 and this one.
-
-Known limits, not decided here:
-- The check that a path stays inside the folder is made at one moment; a link swapped in after it is not caught. Saves look at the version again just before the rename, which narrows, not closes, the gap in which another program's write can be lost.
-- Nothing watches the files: a change made by another program is found when a save is refused, not before. A watcher like the git panel's could tell the editor.
-- On Windows a name with a trailing dot or space, or in another case, reaches the same file, so one file can be open in two tabs; the version check makes the second save a conflict, not a lost write. A crash in the middle of a save can leave a `.dcmd-*.tmp` file beside the file. A hard link inside the folder to a file outside it can be read (the link had to be made first); a save replaces the link in the folder and leaves the outside file alone.
-- A tab is marked unsaved by its first change and stays so after an undo back to the saved text.
-- A webview reload loses unsaved edits; the page does not warn.
-- There is no way to create, rename or delete a file, or to choose a folder with a window.
-- A very large directory (tens of thousands of entries) is read whole before it is cut, so it costs time and memory in proportion.
-
-## Evidence
-What was run: the Rust tests against real directories on Windows and on Linux (listing order, skips and cuts, refusals including a junction or link that points outside the folder, text and byte-order-mark handling, saving, conflicts, read-only files, a file with a 230-character name, a named pipe refused at once (Linux only), and no temporary file left after a save that fails at the last moment, with the temporary file shown to be beside the file it replaces); the component tests against an in-memory stand-in that applies the same version rule; and a run in the real Tauri window against a throwaway project, 26 checks over the real commands (listing, opening, saving byte for byte, CRLF and mark kept, binary and non-UTF-8 files refused with the reason, mixed endings read-only, a conflict reloaded and overwritten, a read-only file refused, a junction out of the folder not followed, 3,000 files drawn a screenful at a time). The independent review also listed a 60,000-file folder (cut at 5000, about 0.2 s) and probed 41 Windows path spellings. Not exercised: macOS, a link swapped in during a call, a crash in the middle of a save, and any attack with injected script.
